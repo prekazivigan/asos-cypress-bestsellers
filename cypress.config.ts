@@ -37,6 +37,15 @@ export default defineConfig({
     // cross-origin auth complete — required for the Saved Items / Bag steps.
     chromeWebSecurity: false,
 
+    // Scroll elements to the MIDDLE of the viewport before acting on them, not
+    // the default top. ASOS's header is sticky and overlays the top, so a
+    // top-aligned auto-scroll parks the target (size <select>, "Move to bag",
+    // etc.) under the header and makes the page visibly jump to the top before
+    // each action. Centering keeps targets clear of the header for a clean run.
+    // (NB: cypress-real-events' realHover/realClick ignore this config, so the
+    // PLP save/hover pass scrollBehavior: 'center' explicitly — see ProductCard.)
+    scrollBehavior: 'center',
+
     // ASOS is a heavy, network-bound site — generous (but bounded) timeouts.
     defaultCommandTimeout: 15000,
     pageLoadTimeout: 90000,

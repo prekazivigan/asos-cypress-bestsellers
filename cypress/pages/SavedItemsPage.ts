@@ -78,7 +78,9 @@ export class SavedItemsPage extends BasePage {
           const choice = inStock[Math.floor(Math.random() * inStock.length)];
           // Select without force: the size <select> is a visible native control,
           // and a forced select can set the value without firing the change event
-          // ASOS listens to — which would leave "Move to bag" disabled.
+          // ASOS listens to — which would leave "Move to bag" disabled. (Scroll
+          // alignment is 'center' via cypress.config.ts so the pick doesn't jump
+          // the page under ASOS's sticky header.)
           cy.wrap($select).select(choice.value);
         });
         // Selecting an in-stock size enables the real "Move to bag" button
