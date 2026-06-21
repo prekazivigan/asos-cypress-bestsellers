@@ -29,14 +29,36 @@ export class ProductCard {
   /** Save the tile at `index` to the wishlist, waiting for the save to persist. */
   static saveByIndex(index: number): void {
     // The guest save persists via a POST to the Saved Items API (confirmed
-    // endpoint: /api/customer/savedlists/.../items). Wait on that POST so the
-    // item is server-persisted before we move on — the optimistic button toggle
-    // alone doesn't guarantee it reached the saved list. A real (CDP) hover +
-    // click fires ASOS's React handler reliably.
+    // endpoint: /api/customer/savedlists/.../items). A real (CDP) hover + click
+    // fires ASOS's React handler reliably.
     cy.intercept('POST', '**/savedlists/**').as('saveItem');
-    ProductCard.all().eq(index).scrollIntoView();
-    ProductCard.all().eq(index).realHover();
-    ProductCard.all().eq(index).find(ProductCard.SAVE_BTN).first().realClick();
+
+    const tile = () => ProductCard.all().eq(index);
+
+    // `scrollBehavior: 'center'` brings the tile to the MIDDLE of the viewport
+    // before the real hover + click. The previous `scrollIntoView()` aligned it to
+    // the TOP, which parked the Save button under ASOS's sticky header — so the
+    // real click landed on the header, fired no save POST, and timed out the wait
+    // (the flake we hit). Centering also stops the page visibly jumping to the top
+    // before every save: the first-row tiles share one position, so the grid
+    // settles after the first save and holds steady for the rest.
+    tile().realHover({ scrollBehavior: 'center' });
+    tile().find(ProductCard.SAVE_BTN).first().realClick({ scrollBehavior: 'center' });
+
+    // Harden: confirm the click actually landed by waiting (retry-able) for the
+    // tile's optimistic "saved" toggle, THEN confirm the server persisted it. If a
+    // click ever misses, this now fails fast with a clear message instead of a
+    // cryptic `@saveItem` wait-timeout — and the centered click means it shouldn't.
+    tile()
+      .find('button')
+      .should(($btns) => {
+        const saved = [...$btns].some(
+          (b) =>
+            b.getAttribute('aria-pressed') === 'true' ||
+            /saved/i.test(b.getAttribute('aria-label') ?? ''),
+        );
+        expect(saved, 'product tile toggled to its saved state').to.be.true;
+      });
     cy.wait('@saveItem').its('response.statusCode').should('be.lt', 400);
   }
 
@@ -56,7 +78,9 @@ export class ProductCard {
     altImg().then(($img) => {
       const displayBefore = $img.css('display'); // 'inline'
 
-      firstTile().realHover();
+      // Center the tile (clear of the sticky header) for a clean, consistent
+      // hover — same scroll behaviour as the save flow.
+      firstTile().realHover({ scrollBehavior: 'center' });
 
       altImg().should(($after) => {
         expect($after.css('display'), 'alternate (view 2) image display after hover').to.not.eq(

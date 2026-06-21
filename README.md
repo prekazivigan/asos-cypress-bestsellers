@@ -34,7 +34,7 @@ npm run cy:open
 # self-contained Mochawesome report to cypress/reports/index.html.
 npm run cy:run
 
-# Headed run + the stub-gated specs (steps 9–10 real-markup + 11–15 bag stub)
+# Headed run + the stub-gated blocks (steps 9–10 real-markup + 11–15 bag stub)
 npm run cy:run:stub
 
 # Headless escape hatch (Steps 4 & 5 need real input, so prefer headed)
@@ -43,13 +43,14 @@ npm run cy:run:headless
 
 Latest runs:
 
-- **`npm run cy:run`** (live): **4 passing, 2 pending, 0 failing**.
-- **`npm run cy:run:stub`** (live + stubs): **6 passing, 0 pending, 0 failing** — the fullest green run; use this for the report.
+- **`npm run cy:run`** (live): **1 passing, 2 pending, 0 failing** (the one passing test is the consolidated steps 1–8 live journey).
+- **`npm run cy:run:stub`** (live + stubs): **3 passing, 0 pending, 0 failing** — steps 1–8 + 9–10 + 11–15, one test each; the fullest green run, use this for the report.
 
-The default-run "pending" are the two stub specs
-(`asos-saved-to-bag-live.cy.ts` and `asos-bag-stubbed.cy.ts`), which are
-`describe.skip` until `STUB_COMMERCE=1`. The stub run promotes both to passing,
-leaving nothing pending.
+All 15 steps live in one ordered spec, `cypress/e2e/asos-women-journey.cy.ts`
+(steps 1→15 in declaration order). The default-run "pending" are its two
+stub-gated blocks — the **Steps 9–10** and **Steps 11–15** `describe`s — which
+are `describe.skip` until `STUB_COMMERCE=1`. The stub run promotes both to
+passing, leaving nothing pending.
 
 Steps **1–8 pass live** — including the full **guest** wishlist (save four →
 Saved Items shows four), with no sign-in. That works because `chromeWebSecurity:
@@ -63,14 +64,16 @@ anonymous token the wishlist API accepts) — an ASOS-side anti-automation barri
 not a defect. So the bag steps are split:
 
 - **Steps 11–15 — covered against contract stubs** (`npm run cy:run:stub`).
-  `cypress/e2e/asos-bag-stubbed.cy.ts` stubs the commerce API with fixtures built
+  The **Steps 11–15** block in `cypress/e2e/asos-women-journey.cy.ts` stubs the
+  commerce API with fixtures built
   from the real `getbag` payload (`cypress/fixtures/bag.json`, via
   `cypress/support/commerceStub.ts`) and asserts against ASOS's **genuine rendered
   bag DOM** — open bag, bold prices, quantity, subtotal math, remove-all —
   deterministically, with no live WAF call involved or bypassed.
 - **Steps 9–10 — the move-from-saved transition — covered against ASOS's real
   saved-lists markup** (`npm run cy:run:stub`).
-  `cypress/e2e/asos-saved-to-bag-live.cy.ts` performs the **live** guest save
+  The **Steps 9–10** block in `cypress/e2e/asos-women-journey.cy.ts` performs the
+  **live** guest save
   (steps 7–8) so ASOS's genuine server-rendered saved page renders the four items,
   then stubs **only** the Akamai-WAF-blocked bag write (`POST .../products/save`),
   plus the savedlists PATCH/DELETE (for deterministic row removal) and the bag
@@ -81,13 +84,13 @@ not a defect. So the bag steps are split:
   four bag-write calls fired (`@bagMove`) and that the saved list empties; the
   header bag badge is not asserted, since it is server-rendered from the real
   (empty) bag and a stubbed getbag can't change it.
-  *Honesty note:* this spec is **live-dependent** — it needs the real guest save
+  *Honesty note:* this block is **live-dependent** — it needs the real guest save
   on each run, so it relies on the config's `runMode: 2` retries rather than being
   a pure deterministic stub. The only thing still un-runnable is the fully-live
   move (the real WAF write), and that single call is legitimately stubbed — exactly
   as the bag stub stubs `getbag`.
 
-Stub run: **6 passing** (steps 1–8 live + 9–10 real-markup + 11–15 stubbed), 0 pending.
+Stub run: **3 passing** (steps 1–8 live + 9–10 real-markup + 11–15 stubbed), 0 pending.
 
 A live green run for steps 9–15 was **deliberately not pursued**, because the
 only route to it is defeating ASOS's Akamai bot protection — circumventing a
@@ -107,9 +110,10 @@ Screenshots for failed tests are saved under `cypress/screenshots/`.
 asos-cypress-bestsellers/
 ├── cypress/
 │   ├── e2e/
-│   │   ├── asos-bestsellers.cy.ts        # steps 1–8 live (nav, hover, price filter, guest save)
-│   │   ├── asos-saved-to-bag-live.cy.ts  # steps 9–10 vs ASOS's real markup, stubbed bag write (CYPRESS_STUB_COMMERCE=1)
-│   │   └── asos-bag-stubbed.cy.ts        # steps 11–15 vs contract stubs (CYPRESS_STUB_COMMERCE=1)
+│   │   └── asos-women-journey.cy.ts      # all 15 steps, one ordered spec:
+│   │                                     #   steps 1–8 live (nav, hover, price filter, guest save)
+│   │                                     #   steps 9–10 vs ASOS's real markup, stubbed bag write (STUB_COMMERCE=1)
+│   │                                     #   steps 11–15 vs contract stubs (STUB_COMMERCE=1)
 │   ├── pages/                       # full-page objects
 │   │   ├── BasePage.ts              # shared visit/wait + global Header
 │   │   ├── HomePage.ts
@@ -155,9 +159,9 @@ asos-cypress-bestsellers/
 | 6 | Prices within range | `BestsellersPage.assertAllPricesWithinRange` | parse each price, `expect.within` |
 | 7 | Save 4 products | `BestsellersPage.saveProducts` | click save, `intercept` save API |
 | 8 | Open Saved, confirm 4 | `Header.openSavedItems` + `SavedItemsPage.assertContains` | `have.length` |
-| 9 | Size → bag → leaves list | `SavedItemsPage.addAllToBag` | ASOS's real saved markup + JS; pick random in-stock size, "Move to bag", optimistic row removal; only the bag write stubbed (`asos-saved-to-bag-live.cy.ts`) |
+| 9 | Size → bag → leaves list | `SavedItemsPage.addAllToBag` | ASOS's real saved markup + JS; pick random in-stock size, "Move to bag", optimistic row removal; only the bag write stubbed (Steps 9–10 block) |
 | 10 | Saved empty + bag write fired | `SavedItemsPage.assertEmpty` + `@bagMove` | empty state + assert the 4 bag-write calls fired (badge is server-rendered, not asserted) |
-| 11 | Open bag | `asos-bag-stubbed.cy.ts` (inline) | click mini-bag icon → "View Bag" |
+| 11 | Open bag | Steps 11–15 block (inline) | click mini-bag icon → "View Bag" |
 | 12 | Prices bold | `BagPage.assertPricesAreBold` | `font-weight >= 700` |
 | 13 | Update qty on 2 items | `BagPage.updateQuantity` | `select` + `intercept` update |
 | 14 | Subtotal correct | `BagPage.assertSubtotal` | Σ price×qty vs displayed, `closeTo` |
@@ -230,7 +234,8 @@ realities are worth calling out:
    a guest (live). The bag steps 11–15 are covered against contract stubs built
    from the real `getbag` payload (`npm run cy:run:stub`), asserting against ASOS's
    genuine rendered bag DOM. Steps 9–10 (move saved → bag) now run against ASOS's
-   **real saved-page markup** (`asos-saved-to-bag-live.cy.ts`): the spec does the
+   **real saved-page markup** (the Steps 9–10 block in `asos-women-journey.cy.ts`):
+   the block does the
    live guest save so the genuine server-rendered saved page renders the four
    items, then ASOS's own JS drives the move while **only** the WAF-blocked bag
    write (plus the savedlists PATCH/DELETE and bag reads) is stubbed. It is no

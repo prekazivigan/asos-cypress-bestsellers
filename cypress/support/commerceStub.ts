@@ -15,7 +15,7 @@
  *  - qty:    PUT       commerce/bag .../product/{id} with {quantity}   -> update qty
  *  - remove: DELETE    commerce/bag .../product/{id}                   -> drop item
  *
- * The `move` route backs the real-markup Steps 9–10 (`asos-saved-to-bag-live.cy.ts`):
+ * The `move` route backs the real-markup Steps 9–10 (the Steps 9–10 block in `asos-women-journey.cy.ts`):
  * ASOS's own saved-lists page POSTs each "Move to bag" to `.../products/save` (the
  * exact call the WAF blocks live), starting from an empty bag seeded via
  * `stubCommerceBag({ startEmpty: true })`. Each move adds a full-shape product from
