@@ -1,0 +1,13 @@
+{
+  "womenPath": "/women/",
+  "priceRange": {
+    "min": 40,
+    "max": 400,
+    "currency": "EUR"
+  },
+  "productsToSave": 4,
+  "quantityUpdates": [
+    { "index": 0, "qty": 2 },
+    { "index": 1, "qty": 3 }
+  ]
+}
