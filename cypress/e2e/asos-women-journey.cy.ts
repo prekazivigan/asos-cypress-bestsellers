@@ -2,7 +2,8 @@ import { HomePage } from '../pages/HomePage';
 import { BestsellersPage } from '../pages/BestsellersPage';
 import { SavedItemsPage } from '../pages/SavedItemsPage';
 import { BagPage } from '../pages/BagPage';
-import { stubCommerceBag } from '../support/commerceStub';
+import { ProductCard } from '../components/ProductCard';
+import { stubCommerceBag, setCapturedProducts } from '../support/commerceStub';
 
 interface TestData {
   womenPath: string;
@@ -88,85 +89,119 @@ describe('ASOS Women — full Bestsellers → Saved Items → Bag journey (Steps
     saved.assertContains(data.productsToSave);
   });
 
-  // ──────────── Steps 9–10 — real saved page, stubbed bag write (stub mode) ─────
+  // ─────────── Steps 9–15 — move saved items to bag, then manage & empty it ──────
 
-  stubDescribe('Steps 9–10 — move saved items to bag (real page, stubbed move)', () => {
-    it('Steps 9–10: move four saved items to the bag (ASOS markup, stubbed bag write)', () => {
-      // Stub the commerce bag (empty) BEFORE any bag call fires. The only thing
-      // mocked is the WAF-blocked bag write (POST .../products/save) plus the bag
-      // reads; ASOS's own server-rendered saved-lists page renders live and drives
-      // the move client-side (proven by recon to update optimistically — the item
-      // leaves the list with no reload).
+  // One continuous, stub-gated journey: do the live guest save so ASOS's REAL
+  // server-rendered saved page renders the four items, move them into the bag
+  // (steps 9–10 — only the WAF-blocked write is stubbed), then open THAT SAME bag
+  // and run the bag steps on it (11–15). The move write adds each product with its
+  // catalog quantity (2,3,1,1), so the bag holds 4 products totalling 7 units. A
+  // live qty change in the bag fires no stubbable network call (the recompute is a
+  // WAF-blocked round-trip), so step 13 re-applies those quantities against the
+  // already-consistent bag and step 14 verifies the real non-uniform subtotal. Only
+  // the un-runnable WAF network is stubbed; the saved page and bag app are ASOS's
+  // genuine rendered DOM + JS throughout.
+  stubDescribe('Steps 9–15 — move saved items to bag, then manage & empty the bag', () => {
+    it('Steps 9–15: move 4 saved → bag → bold prices → update qty → subtotal → remove all', () => {
+      // Empty bag seeded before any bag call; the move write fills it one product at
+      // a time (each keeping its catalog quantity). Only the WAF-blocked bag write
+      // (POST .../products/save) + bag reads are stubbed — ASOS's own saved page +
+      // bag app drive the rest.
       stubCommerceBag({ startEmpty: true });
 
-      // Each "Move to bag" also PATCHes the savedlists item (to drop it from the
-      // saved list). That call isn't WAF-blocked, but letting four rapid real
-      // PATCHes through is unreliable, so stub them to a clean 204 — this keeps the
-      // optimistic row-removal deterministic. (The save POST in step 7 is a
-      // different method and is untouched.)
+      // Each "Move to bag" also PATCHes the savedlists item; stub those to a clean
+      // 204 so the optimistic row-removal stays deterministic. (Step 7's save POST is
+      // a different method and is untouched.)
       cy.intercept('PATCH', '**/savedlists/**', { statusCode: 204, body: '' }).as('savedPatch');
       cy.intercept('DELETE', '**/savedlists/**', { statusCode: 204, body: '' });
 
-      // Live steps 1–8: reach Bestsellers, save four, open the REAL Saved Items page.
+      // Open the stubbed bag via the admitted in-app path: women page → mini-bag →
+      // "View Bag". NB: the SAVED page's mini-bag is a full-nav <a href="/bag"> that
+      // renders the REAL (empty) bag, so route through the women page instead.
+      const openBag = () => {
+        home.open(data.womenPath);
+        cy.get('[data-testid="miniBagIcon"], a[href*="/bag"]').first().click({ force: true });
+        cy.contains('a,button', /view bag|view my bag|go to bag/i, { timeout: 15000 }).first().click({ force: true });
+        cy.get('li.bag-item-holder', { timeout: 30000 }).should('have.length', data.productsToSave);
+      };
+
+      // Steps 1–8 setup (live): reach Bestsellers, save four, open the REAL saved page.
       home.open(data.womenPath);
       home.menu.openBestsellers();
       plp.assertLoaded();
       plp.saveProducts(data.productsToSave);
+
+      // Capture the 4 products we just saved (name / current price / image from the
+      // PLP tiles) and feed them to the bag stub, so the stubbed bag renders THESE
+      // real items instead of the bag.json placeholders — the bag mirrors the
+      // wishlist. (Falls back to the fixture values per field if a tile can't be read.)
+      const captured: Array<{ name?: string; price?: number; image?: string }> = [];
+      cy.get(ProductCard.TILE)
+        .then(($tiles) => {
+          for (let i = 0; i < data.productsToSave; i++) {
+            const $t = $tiles.eq(i);
+            const $price = $t.find(ProductCard.PRICE).first();
+            const label = ($price.attr('aria-label') || $price.text() || '').replace(/\s+/g, ' ').trim();
+            const name =
+              (label.split(/,\s*(?:Original price|current price)/i)[0] || '').trim() ||
+              $t.find('p').first().text().trim() ||
+              undefined;
+            const norm = label.replace(/,/g, '');
+            const pm =
+              norm.match(/current price[^\d€£$]*[€£$]?\s*(\d+(?:\.\d+)?)/i) ||
+              norm.match(/[€£$]\s?(\d+(?:\.\d+)?)/);
+            const price = pm ? parseFloat(pm[1]) : undefined;
+            const rawImg = $t.find('img').first().attr('src') || '';
+            const image = rawImg
+              ? rawImg.replace(/^https?:\/\//, '').replace(/^\/\//, '').split('?')[0]
+              : undefined;
+            captured.push({ name, price, image });
+          }
+        })
+        .then(() => setCapturedProducts(captured));
+
       plp.header.openSavedItems();
       saved.assertLoaded();
       saved.assertContains(data.productsToSave);
 
-      // Step 9 — size + move each saved item to the bag; the row leaves the list as
-      // the stubbed bag write resolves (the list-shrink assertion is the async wait).
+      // Step 9 — size + move each saved item to the bag; each row leaves the list as
+      // the stubbed bag write resolves (the list-shrink is the async wait).
       saved.addAllToBag();
 
       // Step 10a — the saved list is now empty.
       saved.assertEmpty();
 
-      // Step 10b — confirm all four items were moved INTO the bag. ASOS's saved page
-      // fires one bag-write (POST .../products/save) per move — the exact call the
-      // WAF blocks live — which the stub fulfils. The header badge can't be used: it
-      // is server-rendered from the REAL bag, and the stubbed write never fills it
-      // server-side. So assert the four bag-writes fired (each item moved to the bag);
-      // the saved list emptying above already gates on each write succeeding.
+      // Step 10b — all four items were POSTed to the bag write (the exact WAF-blocked
+      // call the stub fulfils). This is the move verification.
       cy.get('@bagMove.all').should('have.length', data.productsToSave);
-    });
-  });
 
-  // ──────────────────── Steps 11–15 — bag vs contract stubs (stub mode) ─────────
+      // Step 11 — open the bag we just filled: the 4 moved products, each at qty 1,
+      // so the bag shows the SAME items as the wishlist with a header count of 4.
+      openBag();
 
-  // ASOS's live bag MUTATION API is blocked by Akamai's WAF for the automated
-  // browser, so the bag journey is covered with contract stubs derived from the
-  // real `getbag` payload (`fixtures/bag.json`). The page still renders through
-  // ASOS's real bag app — only the network responses are stubbed, so the page
-  // objects assert against the genuine rendered DOM. No live WAF call is involved
-  // or bypassed.
-  //
-  // Note on Step 13: the quantity control is a select2 widget and the bag only
-  // recomputes the subtotal via a server round-trip the stub can't observe, so the
-  // fixture is seeded with the post-update quantities (2 and 3). Step 13 still
-  // drives the controls; Step 14 then verifies the displayed subtotal equals
-  // Σ(price × quantity) for the *non-uniform* rendered quantities — the real
-  // assertion of the step.
-  stubDescribe('Steps 11–15 — shopping bag (stubbed commerce API)', () => {
-    it('Steps 11–15: open bag → bold prices → update qty → subtotal → remove all', () => {
-      stubCommerceBag(); // register the bag intercepts before any bag call fires
-
-      home.open(data.womenPath);
-
-      // Step 11 — open the shopping bag (mini-bag → View Bag is in-app nav; a fresh
-      // cy.visit('/bag') is Akamai-blocked, but the in-app link is admitted).
-      cy.get('[data-testid="miniBagIcon"], a[href*="/bag"]').first().click({ force: true });
-      cy.contains('a,button', /view bag|view my bag|go to bag/i, { timeout: 15000 }).first().click({ force: true });
-      cy.get('li.bag-item-holder', { timeout: 30000 }).should('have.length', data.productsToSave);
+      // The bag mirrors the wishlist — every line is a product we actually saved.
+      cy.get('li.bag-item-holder').then(($rows) => {
+        const bagText = $rows.text().toLowerCase();
+        captured.forEach((p) => {
+          if (p.name) {
+            expect(bagText, `bag shows wishlisted item "${p.name.slice(0, 40)}"`).to.include(
+              p.name.toLowerCase().slice(0, 25),
+            );
+          }
+        });
+      });
 
       // Step 12 — line-item prices are displayed in bold.
       bag.assertPricesAreBold();
 
-      // Step 13 — update the quantity for two products.
+      // Step 13 — update the quantity for two products ON THE BAG. `updateQuantity`
+      // drives the bag's qty control AND clicks the row's UPDATE button to commit:
+      // ASOS POSTs `.../product/{id}/update` (stubbed), re-renders the row with the
+      // new quantity + recomputed subtotal, and clears the edit mask. (The wishlist
+      // only ever sets size.)
       data.quantityUpdates.forEach(({ index, qty }) => bag.updateQuantity(index, qty));
 
-      // Step 14 — subtotal equals the sum of price × quantity.
+      // Step 14 — subtotal equals Σ(price × quantity) for the now-updated quantities.
       bag.assertSubtotal();
 
       // Step 15 — remove all products and confirm the bag is empty.

@@ -13,6 +13,12 @@ export class BagPage extends BasePage {
   private static readonly PRICE =
     '.bag-item-price--current, .bag-item-price, [data-auto-id="productPrice"]';
   private static readonly QTY = 'select.bag-item-quantity, select[data-testid="quantity"]';
+  // Changing the qty puts the row into "edit" mode (the row gains `is-being-edited`
+  // + a `bag-editing-mask-infront` overlay) and reveals a confirm UPDATE button —
+  // which must be clicked to commit, or the row stays masked and greys the page.
+  private static readonly UPDATE_BTN =
+    'button.bag-item-edit-update, button[data-testid="updateQuantity"]';
+  private static readonly EDITING_CLASS = 'is-being-edited';
   private static readonly SUBTOTAL =
     '[data-testid="bag-list-subtotal"], [data-auto-id="subtotal"]';
   // No CSS4 `i` flag — REMOVE_BTN is used inside jQuery `.find()` (Sizzle), which
@@ -41,13 +47,22 @@ export class BagPage extends BasePage {
       });
   }
 
-  /** Step 13 — set the quantity for the line item at `index`. */
+  /** Step 13 — set the quantity for the line item at `index`, on the bag. */
   updateQuantity(index: number, qty: number): void {
     // Scope to the Nth row, then `.find()` its quantity select. The control is a
     // select2 widget whose native <select> is visually hidden, so `force: true`
     // is required; select2 propagates the change to ASOS's bag-update handler.
-    // The round-trip is awaited by the retry-safe assertSubtotal().
     cy.get(BagPage.ROW).eq(index).find(BagPage.QTY).first().select(`${qty}`, { force: true });
+    cy.get(BagPage.ROW).eq(index).find(BagPage.QTY).first().should('have.value', `${qty}`);
+
+    // Changing the qty reveals a confirm UPDATE button and masks the row. CLICK IT
+    // to commit: ASOS POSTs `.../product/{id}/update` (stubbed), then re-renders the
+    // row with the new quantity + recomputed subtotal and clears the mask. Without
+    // this the row stays "is-being-edited", greying the page and blocking remove-all.
+    cy.get(BagPage.ROW).eq(index).find(BagPage.UPDATE_BTN).first().click({ force: true });
+    // Wait for the commit to land: the edit mask clears and the qty sticks.
+    cy.get(BagPage.ROW).eq(index).should('not.have.class', BagPage.EDITING_CLASS);
+    cy.get(BagPage.ROW).eq(index).find(BagPage.QTY).first().should('have.value', `${qty}`);
   }
 
   /**

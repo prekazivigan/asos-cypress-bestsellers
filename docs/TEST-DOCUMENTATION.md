@@ -5,9 +5,8 @@ importantly, **why each engineering decision was made**. It is written so a
 reviewer can understand the trade-offs without reading every line of code.
 
 - Single spec — all 15 steps, in order: [`cypress/e2e/asos-women-journey.cy.ts`](../cypress/e2e/asos-women-journey.cy.ts)
-  - Steps 1–8 — live (run in both modes)
-  - Steps 9–10 — the **Steps 9–10** `describe`: live save + stubbed WAF bag write (real markup), stub mode only
-  - Steps 11–15 — the **Steps 11–15** `describe`: stubbed bag, stub mode only
+  - Steps 1–8 — live, one `it` (run in both modes)
+  - Steps 9–15 — the **Steps 9–15** `describe` (one `it`, stub mode only): live save → real saved markup → move the 4 items into the bag (only the WAF bag write stubbed) → open that same bag → bold prices, qty, subtotal, remove-all
 - Scenario: ASOS Women → Bestsellers → Saved Items → Bag (15 steps), run against
   the **live** `https://www.asos.com` (no local app).
 
@@ -17,13 +16,13 @@ reviewer can understand the trade-offs without reading every line of code.
 
 | Run | Command | Result |
 |-----|---------|--------|
-| **Default (live)** | `npm run cy:run` | **1 passing, 2 pending, 0 failing** (the 1 passing is the consolidated steps 1–8 test) |
-| **Stub (live + stubs)** | `npm run cy:run:stub` | **3 passing, 0 pending, 0 failing** — steps 1–8 + 9–10 + 11–15, one test each; the fullest green run, use this for the report |
+| **Default (live)** | `npm run cy:run` | **1 passing, 1 pending, 0 failing** (the 1 passing is the consolidated steps 1–8 test) |
+| **Stub (live + stubs)** | `npm run cy:run:stub` | **2 passing, 0 pending, 0 failing** — one test for steps 1–8, one for the continuous steps 9–15; the fullest green run, use this for the report |
 
-The two "pending" in the default run are the two `STUB_COMMERCE`-gated specs (the
-saved→bag spec for steps 9–10 and the bag spec for steps 11–15), which are
-`describe.skip` until `STUB_COMMERCE=1` is set. The stub run promotes both to
-passing, leaving nothing pending.
+The one "pending" in the default run is the `STUB_COMMERCE`-gated steps 9–15
+`describe` (move the saved items into the bag, then manage & empty that same bag),
+which is `describe.skip` until `STUB_COMMERCE=1` is set. The stub run promotes it
+to passing, leaving nothing pending.
 
 ### Coverage map
 
@@ -117,7 +116,7 @@ row removal — runs for real. So steps 9–10 are covered the **same way** as t
 stub (§2.4): drive ASOS's genuine markup and real JS, and stub *only* the one
 un-runnable network call.
 
-The **Steps 9–10** `describe` in `cypress/e2e/asos-women-journey.cy.ts` does exactly this:
+The steps 9–10 portion of the merged **Steps 9–15** `describe` in `cypress/e2e/asos-women-journey.cy.ts` does exactly this:
 
 - It performs the **live guest save** (steps 7–8) first, so ASOS's genuine
   server-rendered `/saved-lists/` page renders the four saved items **for real** —
@@ -165,13 +164,18 @@ steps 11–15 as **contract tests**:
 - `cypress/fixtures/bag.json` is built from a **real `getbag` payload** (the full
   shape is required — the bag app reads `reservationState`,
   `price.current.versionId`, the complete `delivery.options`, etc., or it renders
-  empty).
+  empty). Its items serve as full-shape **templates**.
+- **The bag mirrors the wishlist:** the 4 real products you save are captured from
+  the listing (name/current-price/image) and overlaid onto those templates
+  (`setCapturedProducts`), so the stubbed bag renders the **same items** you moved —
+  not the bag.json placeholders. A spec assertion confirms each bag line is a
+  wishlisted product.
 - `cypress/support/commerceStub.ts` registers `cy.intercept`s for a **stateful
   in-memory bag**: reads return the current bag with a **recomputed subtotal**;
-  `DELETE …/product/{id}` removes a line item (so remove-all works); a
-  `PUT …/product/{id}` quantity handler exists.
-- The **Steps 11–15** `describe` in `cypress/e2e/asos-women-journey.cy.ts` opens
-  `/bag` and runs the **real
+  the move write adds a captured line at qty 1; `DELETE …/product/{id}` removes a
+  line (so remove-all works); `PUT …/product/{id}` updates qty.
+- The steps 11–15 portion of the same merged **Steps 9–15** `describe` opens the
+  bag of moved items (count 4) and runs the **real
   `BagPage` methods against ASOS's genuine rendered bag DOM**, fed stubbed data.
 
 **Why this is the right call, not a cop-out:**
@@ -190,13 +194,20 @@ The alternative — defeating the WAF to drive the live bag — is **out of scop
 off-limits** (§2.5). Choosing a clean contract test over circumventing a third
 party's security control is the correct QA judgment, and is presented as such.
 
-> **Step 13/14 caveat (documented honestly).** The quantity control is a
-> *select2* widget that recomputes the subtotal only via a server round-trip the
-> stub can't observe. So `bag.json` is **seeded with the post-update quantities
-> (2 and 3)**: step 13 still drives the real controls, and step 14 verifies
-> `subtotal == Σ(price × quantity)` for those **non-uniform** quantities — which
-> is the real assertion the step asks for. (Note the bag badge reflects **total
-> quantity**, not line count — so it can't be read as an item count.)
+> **Step 13/14 (quantity on the bag) — the UPDATE-button gotcha.** Changing the
+> qty *select2* alone commits nothing: it puts the row into edit mode (`is-being-edited`
+> + a `bag-editing-mask-infront` overlay) and reveals a confirm **UPDATE** button
+> (`button.bag-item-edit-update`). You **must click UPDATE** to commit — otherwise the
+> row stays masked, **greys the page, and blocks remove-all**. Clicking UPDATE fires
+> **`POST …/product/{id}/update`** with `{ quantity, variantId }` (not the `PUT
+> …/product/{id}` first assumed — that mismatch is why an earlier `cy.wait` on the qty
+> PUT timed out). That POST **is** stubbable: `commerceStub`'s `bagUpdate` route sets
+> the line quantity and replies with the recomputed bag, so ASOS re-renders the new qty
+> + subtotal and clears the mask. So `BagPage.updateQuantity` sets the qty, clicks
+> UPDATE, and waits for `is-being-edited` to clear; step 14 then verifies
+> `subtotal == Σ(price × quantity)` for the **genuinely-updated** quantities (a real
+> non-uniform check), and step 15 removes all. No live WAF call is made — the update
+> POST is intercepted browser-side, same as every other bag call.
 
 ### 2.5 The line we did *not* cross — and why
 
@@ -249,12 +260,12 @@ Every notable decision in this suite, in one place, so the reasoning is auditabl
 | 6 | **EUR pricing via cookies** (`forceEurCurrency`, Ireland/`IE`) | Steps 5–6 assert EUR; seeding the region by cookie before `cy.visit` is deterministic and instant, vs. clicking the country selector. `IE` is an English-language EUR region. |
 | 7 | **Screenshots on failure via two mechanisms** | `screenshotOnRunFailure: true` covers `cypress run`; the `afterEach` hook in `support/e2e.ts` also covers `cypress open` and controls the filename. The brief asks for both. |
 | 8 | **`retries: { runMode: 2, openMode: 0 }`** | Absorbs ASOS network jitter in CI without masking real failures (a genuine bug fails all three attempts); fast feedback locally. Step 4 (hover) is timing-sensitive and relies on these. |
-| 9 | **Spec split into ordered `it` blocks**, not one giant `it` | Gives per-stage pass/fail visibility in the runner and report (1–3, 4, 5–6, 7–8, 9–10) while keeping a sensible order; each block re-navigates via `goToBestsellers()` so it's self-contained. |
+| 9 | **Two ordered `it`s** (steps 1–8 live; steps 9–15 stubbed), not 15 tiny tests nor one giant `it` | Keeps a sensible run order and readable report while avoiding redundant re-navigation: steps 1–8 navigate to Bestsellers once, and steps 9–15 run as one continuous move → bag → manage → empty flow on the same bag. |
 | 10 | **Headed + `cypress-real-events`** | The hover image-swap (step 4) and the price slider (step 5) need genuine CDP input; synthetic events don't trigger ASOS's CSS `:hover` swap or the custom slider. |
 | 11 | **Keyboard-driven price slider** (arrow keys, step 5) | ASOS's price facet is a two-handle `role="slider"` with no number inputs. Pixel-dragging it was flaky; the handles are keyboard-addressable (arrow step = 5), which is reliable. The max handle rests at the data ceiling (~380 ≤ 400) since no product exceeds it. |
-| 12 | **Steps 9–10 → real markup, only the WAF write stubbed** (Steps 9–10 block, `STUB_COMMERCE=1`) | A live guest save renders ASOS's genuine SSR saved page; ASOS's own JS drives the move; only the WAF-blocked bag write (`POST …/products/save`) plus savedlists `PATCH`/`DELETE` and bag reads are stubbed. Same philosophy as the bag stub — real DOM + real JS, only the un-runnable call stubbed (§2.3). Live-dependent, so it leans on `runMode` retries. |
-| 13 | **Steps 11–15 → contract stubs** (Steps 11–15 block, `STUB_COMMERCE=1`) | The bag page is client-rendered (stubbable). Stubbing the `getbag`/commerce API lets the real `BagPage` assert against ASOS's genuine DOM deterministically, without touching the WAF (§2.4). |
-| 14 | **Stub seeded with post-update quantities (2, 3)** | The select2 qty widget recomputes the subtotal server-side, which the stub can't observe; seeding the result lets step 14 verify `Σ(price × qty)` for non-uniform quantities — the real assertion (§2.4 caveat). |
+| 12 | **Steps 9–10 → real markup, only the WAF write stubbed** (steps 9–10 of the merged 9–15 block, `STUB_COMMERCE=1`) | A live guest save renders ASOS's genuine SSR saved page; ASOS's own JS drives the move; only the WAF-blocked bag write (`POST …/products/save`) plus savedlists `PATCH`/`DELETE` and bag reads are stubbed. Same philosophy as the bag stub — real DOM + real JS, only the un-runnable call stubbed (§2.3). Live-dependent, so it leans on `runMode` retries. |
+| 13 | **Bag mirrors the wishlist** (steps 11–15 of the merged 9–15 block, `STUB_COMMERCE=1`) | The 4 real saved products are captured (name/price/image) and rendered in the stubbed bag at qty 1, so the bag shows the *same* items you moved (count 4) — feeding the real `BagPage` against ASOS's genuine DOM, deterministically, without touching the WAF (§2.4). |
+| 14 | **Quantity committed on the bag via the UPDATE button** | Changing the qty select only enters edit mode; `updateQuantity` clicks the row's UPDATE button, which POSTs `…/product/{id}/update` (stubbed) so ASOS re-renders the new qty + subtotal and clears the mask. Step 14 then verifies `Σ(price × qty)` for the updated quantities (§2.4). |
 | 15 | **Reach `/bag` via in-app nav** (mini-bag → "View Bag"), not `cy.visit('/bag')` | A fresh `cy.visit('/bag')` is Akamai-blocked (ESOCKETTIMEDOUT); the in-app link is admitted. |
 | 16 | **Declined: any Akamai/WAF evasion or bot-detection bypass** | Defeating a third party's security control on a site we don't own is out of scope and off-limits. Steps 9–15 are covered by stubbing instead (§2.5). |
 
@@ -305,12 +316,13 @@ clicking.
 hook in `support/e2e.ts` that screenshots on `state === 'failed'` (also covers
 `cypress open`, and names the file `FAILED -- <full test title>` for triage).
 
-### 4.6 Retries and ordered-block test design
+### 4.6 Retries and ordered-test design
 `retries: { runMode: 2, openMode: 0 }` absorbs ASOS jitter in CI without masking
-genuine failures. The 15 steps are grouped into **ordered `it` blocks** (1–3, 4,
-5–6, 7–8, 9–10) with `cy.log('**Step N** …')` markers, each block re-running
-`goToBestsellers()` so a failure in one block is isolated and visible in the
-report, rather than failing one monolithic test opaquely.
+genuine failures. The 15 steps are grouped into **two ordered `it`s** — steps 1–8
+(live) and steps 9–15 (stub-gated) — with inline `// Step N` markers and a sensible
+run order (1→15 in the report). Grouping this way navigates the expensive live PLP
+only once per `it` instead of once per step, while keeping the two halves isolated:
+a live-only failure can't mask the stubbed bag flow and vice-versa.
 
 ---
 
@@ -360,7 +372,7 @@ For each step: **Verifies**, **Implementation** (where), and **Why**.
 
 ### Step 9 — Per item: size → move to bag → leaves saved list  *(real markup, WAF write stubbed — §2.3)*
 - **Verifies:** the move-to-bag flow and the saved list shrinking.
-- **Implementation:** `SavedItemsPage.addAllToBag()` loops `total` times, each time acting on the **first** remaining item (`li:has(select[aria-label="Size"])`): select a random **in-stock** real `Size`, click the real `button:contains("Move to bag")`, then assert the saved list length decremented — retry-ability doubles as the wait. In the Steps 9–10 block (`asos-women-journey.cy.ts`) this runs against ASOS's **genuine server-rendered** saved page (populated by the live guest save); ASOS's own JS removes the row optimistically with no reload, and only the WAF-blocked bag write (`POST …/products/save`) and savedlists `PATCH`/`DELETE` are stubbed.
+- **Implementation:** `SavedItemsPage.addAllToBag()` loops `total` times, each time acting on the **first** remaining item (`li:has(select[aria-label="Size"])`): select a random **in-stock** real `Size`, click the real `button:contains("Move to bag")`, then assert the saved list length decremented — retry-ability doubles as the wait. In the merged Steps 9–15 block (`asos-women-journey.cy.ts`) this runs against ASOS's **genuine server-rendered** saved page (populated by the live guest save); ASOS's own JS removes the row optimistically with no reload, and only the WAF-blocked bag write (`POST …/products/save`) and savedlists `PATCH`/`DELETE` are stubbed.
 - **Why:** Each successful move removes the item, so indices shift — always operate on the *first* item. The length-decrement is the core verification ("removed from the Saved page after being added"). The size picker needs care: its first option is a non-empty placeholder sentinel (`SIZE_PICKER_DEFAULT_VALUE`) and out-of-stock sizes remain listed (labelled "… - Out of stock") — selecting either disables the move button, so the page object picks a random **in-stock** size. Selecting re-renders the tile (detached-element race), so the click re-queries + forces, but `.select()` is **not** forced (force can suppress the `change` event ASOS needs).
 - **Status:** runs against ASOS's **real saved-lists markup** with ASOS's own JS (§2.3), same philosophy as the bag stub — not an emulation. Only the single un-runnable WAF bag write is stubbed. Live-dependent, so it leans on `runMode` retries.
 
@@ -401,28 +413,26 @@ For each step: **Verifies**, **Implementation** (where), and **Why**.
 Executed against the **live** `https://www.asos.com/women/`, Chrome, headed:
 
 ```
-npm run cy:run        # live: 1 passing, 2 pending, 0 failing
-npm run cy:run:stub   # live + stubs: 3 passing, 0 pending, 0 failing  (report run)
+npm run cy:run        # live: 1 passing, 1 pending, 0 failing
+npm run cy:run:stub   # live + stubs: 2 passing, 0 pending, 0 failing  (report run)
 ```
 
-> The `cy:run:stub` run reaches 3 passing with **nothing pending**: steps 9–10 now
-> run against ASOS's **real** saved markup (the Steps 9–10 block in `asos-women-journey.cy.ts`) instead
-> of the retired document-emulation stub, so the previous "live 9–10 `it.skip`"
-> marker is gone. Both `STUB_COMMERCE`-gated specs are verified `describe.skip`
-> without the env (the two "pending" in the default run) and green with it.
+> The `cy:run:stub` run reaches 2 passing with **nothing pending**: steps 9–15 run
+> as one continuous block against ASOS's **real** saved markup + bag DOM (the live
+> guest save renders the genuine saved page, the items move into the bag, and steps
+> 11–15 run on that same bag) instead of the retired document-emulation stub, so the
+> previous "live 9–10 `it.skip`" marker is gone. The single `STUB_COMMERCE`-gated
+> block is verified `describe.skip` without the env (the one "pending" in the default
+> run) and green with it.
 >
 > The live steps were re-verified green on 2026-06-19, immediately after removing
 > the `seedAkamaiClearance()` / `AKAMAI_COOKIES` cookie-injection helper — confirming
 > the removal is behaviour-neutral and the green runs never depended on it.
 
-| `it` block (steps) | Result | Notes |
-|--------------------|--------|-------|
-| Steps 1–3 — Women → Clothing → Bestsellers, PLP not empty | ✅ **pass** | ~8s against live ASOS |
-| Step 4 — hover changes product image | ✅ **pass** | `cy.realHover()` (real CSS `:hover`); timing-sensitive, so `runMode` retries absorb the occasional flake |
-| Steps 5–6 — price filter 40–400 EUR + prices in range | ✅ **pass** | keyboard-driven slider (arrow step 5); min handle driven to ≥ 40, max rests at the ~380 data ceiling (≤ 400), then each price asserted in range |
-| Steps 7–8 — save four products + confirm in Saved Items | ✅ **pass** | guest, no sign-in; each save waits on the savedlists `POST`; `/saved-lists/` shows the four anonymous-customer items |
-| Steps 9–10 — move saved → bag | ✅ **pass — real markup, stubbed WAF write** | Steps 9–10 block (`cy:run:stub`): live guest save renders ASOS's genuine SSR `/saved-lists/` page; ASOS's own JS drives the move; only the WAF-blocked bag write (`POST …/products/save`) + savedlists `PATCH`/`DELETE` + bag reads are stubbed (§2.3). Step 10 asserts the four bag-write calls fired. Live-dependent → leans on `runMode` retries. |
-| Steps 11–15 — bag: bold prices, qty, subtotal, remove all | ✅ **pass (stubbed)** | Steps 11–15 block (`cy:run:stub`): contract stubs from the real `getbag` payload, asserted against ASOS's genuine rendered bag DOM |
+| `it` (steps) | Result | Notes |
+|--------------|--------|-------|
+| **Steps 1–8** — nav → hover image-swap → price filter 40–400 → save 4 → Saved Items (one live `it`) | ✅ **pass** | All live against ASOS, one navigation: Women → Clothing → Bestsellers (1–3); `cy.realHover()` image swap (4, timing-sensitive → `runMode` retries); keyboard-driven price slider + in-range assert (5–6); guest save of four + `/saved-lists/` confirm (7–8). |
+| **Steps 9–15** — move saved → bag, then manage & empty (one stub-gated `it`) | ✅ **pass — real markup, only the WAF write stubbed** | `cy:run:stub`: live guest save renders ASOS's genuine SSR saved page; ASOS's own JS moves the 4 items into the bag (only the WAF bag write `POST …/products/save` + savedlists `PATCH`/`DELETE` + bag reads stubbed; §2.3); step 10 asserts the four bag-write calls fired. The bag **mirrors the wishlist** (real captured products, count 4); steps 11–15 then run on it — bold prices, update two quantities on the bag (set select + click UPDATE → committed, count 7), verify the updated subtotal, remove-all (§2.4). Live-dependent → leans on `runMode` retries. |
 
 ### Confirmed live DOM selectors (recon-verified, wired into the page objects)
 

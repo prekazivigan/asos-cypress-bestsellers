@@ -11,15 +11,17 @@
  *
  * Endpoints (confirmed via recon):
  *  - read:   GET/POST  commerce/bag (getbag, currency)                 -> current bag
- *  - move:   POST      commerce/bag .../products/save [{variantId,…}]  -> add a line
- *  - qty:    PUT       commerce/bag .../product/{id} with {quantity}   -> update qty
- *  - remove: DELETE    commerce/bag .../product/{id}                   -> drop item
+ *  - move:   POST      commerce/bag .../products/save [{variantId,…}]   -> add a line
+ *  - qty:    POST      commerce/bag .../product/{id}/update {quantity}  -> set line qty (UPDATE btn)
+ *  - remove: DELETE    commerce/bag .../product/{id}                    -> drop item
  *
- * The `move` route backs the real-markup Steps 9–10 (the Steps 9–10 block in `asos-women-journey.cy.ts`):
+ * The `move` route backs the merged steps 9–15 block in `asos-women-journey.cy.ts`:
  * ASOS's own saved-lists page POSTs each "Move to bag" to `.../products/save` (the
  * exact call the WAF blocks live), starting from an empty bag seeded via
- * `stubCommerceBag({ startEmpty: true })`. Each move adds a full-shape product from
- * the catalog so getbag's totalQuantity and the bag page both reflect the moves.
+ * `stubCommerceBag({ startEmpty: true })`. Each move adds one full-shape catalog
+ * line at qty 1; the catalog is the REAL saved products captured from the PLP (via
+ * `setCapturedProducts`), so the bag mirrors the wishlist, and steps 11–15 then run
+ * on that same bag.
  */
 
 interface StubItem {
@@ -30,11 +32,48 @@ interface StubItem {
 
 let bagShell: Record<string, unknown> | null = null;
 let items: StubItem[] = [];
-// The four products that may be added to the bag. `items` is the live bag;
-// `catalog` is the source the `move` route copies a full-shape line from.
+// The products that may be added to the bag. `items` is the live bag; `catalog`
+// is the source the `move` route copies a full-shape line from; `templates` keeps
+// the original full-shape fixture lines so captured real products can be rendered
+// by overriding only name/price/image on a template (so the bag app still renders).
 let catalog: StubItem[] = [];
+let templates: StubItem[] = [];
 
 const money = (value: number) => ({ xrp: Math.round(value * 0.7234 * 100) / 100, value: Math.round(value * 100) / 100, text: `€${value.toFixed(2)}` });
+
+/**
+ * Replace the add-able catalog with the REAL products captured from the live
+ * Bestsellers/Saved page, so the stubbed bag mirrors what was wishlisted instead
+ * of showing the bag.json placeholders. Each captured product overrides only the
+ * visible fields (name, current price, image) on a full-shape fixture template;
+ * everything else (delivery options, reservation state, …) is kept so the bag app
+ * renders. Lines are seeded at quantity 1 — the real "move one item" semantics.
+ */
+export function setCapturedProducts(products: Array<{ name?: string; price?: number; image?: string }>): void {
+  if (!templates.length) {
+    return;
+  }
+  catalog = products.map((p, i) => {
+    const tpl = JSON.parse(JSON.stringify(templates[i % templates.length])) as Record<string, unknown>;
+    tpl.id = `stub-item-${i + 1}`;
+    tpl.quantity = 1;
+    if (p.name) {
+      tpl.name = p.name;
+    }
+    if (typeof p.price === 'number' && p.price > 0) {
+      const m = money(p.price);
+      const price = (tpl.price as Record<string, unknown>) || {};
+      price.current = { ...((price.current as object) || {}), value: m.value, xrp: m.xrp, text: m.text };
+      price.previous = { value: m.value, text: m.text };
+      price.isMarkedDown = false;
+      tpl.price = price;
+    }
+    if (p.image) {
+      tpl.images = [{ url: p.image, type: 'Standard1' }];
+    }
+    return tpl as unknown as StubItem;
+  });
+}
 
 function buildResponse() {
   const subtotalValue = items.reduce((sum, it) => sum + it.price.current.value * it.quantity, 0);
@@ -67,15 +106,17 @@ function buildResponse() {
  * Register the bag intercepts and seed state from the bag fixture.
  *
  * @param options.startEmpty start with an empty bag (the four fixture products
- *   become the add-able `catalog` instead of pre-seeded lines). Used by the
- *   Steps 9–10 stub, where the bag fills up one "Move to bag" at a time. Omit
- *   for the Steps 11–15 bag spec, which keeps the pre-seeded fixture bag.
+ *   become the add-able `catalog` instead of pre-seeded lines). The merged
+ *   steps 9–15 flow uses this and fills the bag one "Move to bag" at a time.
+ *   Omitting it keeps the pre-seeded fixture bag (branch retained but currently
+ *   unused, since the bag steps now run on the moved items).
  */
 export function stubCommerceBag(options: { startEmpty?: boolean } = {}): void {
   cy.fixture('bag.json').then((fx: { bag: Record<string, unknown> & { items: StubItem[] } }) => {
     const { items: fixtureItems, ...shell } = fx.bag;
     bagShell = shell;
     catalog = JSON.parse(JSON.stringify(fixtureItems));
+    templates = JSON.parse(JSON.stringify(fixtureItems)); // full-shape lines for setCapturedProducts
     items = options.startEmpty ? [] : JSON.parse(JSON.stringify(fixtureItems));
 
     // Reads (getbag, currency PUT) — register first so the specific item routes
@@ -85,36 +126,41 @@ export function stubCommerceBag(options: { startEmpty?: boolean } = {}): void {
     // Move-from-saved write: POST .../products/save with [{ variantId, savedItemId }].
     // This is the exact bag-mutation ASOS's Akamai WAF blocks live; stubbing it
     // lets ASOS's own (server-rendered) saved-lists page complete the move. Each
-    // array entry adds a quantity-1 line to the in-memory bag.
+    // array entry adds one full-shape catalog line to the in-memory bag.
     cy.intercept({ method: 'POST', url: '**/commerce/bag/**/products/save**' }, (req) => {
       const body = (typeof req.body === 'string' ? safeParse(req.body) : req.body) as
         | Array<{ variantId?: number; savedItemId?: number }>
         | null;
       const entries = Array.isArray(body) ? body : [];
-      // Add a full-shape product per moved entry, taken from the catalog in order.
-      // The real saved items' variantIds don't match the fixture; what matters is
-      // that the bag fills with valid lines so getbag's totalQuantity and the bag
-      // page reflect the moves. (Step 10 is verified by the @bagMove call count,
-      // not the header badge — that badge is SSR from the real, empty bag.)
+      // Add one full-shape catalog line per moved entry, in order, at qty 1 (the
+      // real "move one item" semantics → the bag opens at count 4). The catalog is
+      // normally the REAL saved products (via setCapturedProducts), so the bag
+      // mirrors the wishlist; the moved variantIds themselves don't matter (step 10
+      // is verified by the @bagMove call count, not the bag contents).
       entries.forEach(() => {
         const next = catalog[items.length % catalog.length];
         if (next) {
-          items.push({ ...(JSON.parse(JSON.stringify(next)) as StubItem), quantity: 1 });
+          items.push(JSON.parse(JSON.stringify(next)) as StubItem);
         }
       });
       req.reply(buildResponse());
     }).as('bagMove');
 
-    // Quantity update: PUT to the line item carrying the new quantity in the body.
-    cy.intercept({ method: 'PUT', url: '**/commerce/bag/**/product/**' }, (req) => {
-      const id = decodeURIComponent(req.url.split('/product/')[1].split(/[?/]/)[0]);
+    // Quantity update — the bag fires this when a row's UPDATE button is clicked:
+    // POST .../product/{id}/update with body { quantity, variantId }. (Confirmed via
+    // recon — it is NOT a PUT to .../product/{id}.) Update the line's quantity and
+    // reply with the recomputed bag, so ASOS re-renders the new qty + subtotal and
+    // clears the row's edit mask. The trailing `/update**` makes this win over the
+    // broad read route.
+    cy.intercept({ method: 'POST', url: '**/commerce/bag/**/product/**/update**' }, (req) => {
+      const id = decodeURIComponent(req.url.split('/product/')[1].split('/update')[0]);
       const body = (typeof req.body === 'string' ? safeParse(req.body) : req.body) as { quantity?: number } | null;
       const item = items.find((it) => it.id === id);
       if (item && body && typeof body.quantity === 'number') {
         item.quantity = body.quantity;
       }
       req.reply(buildResponse());
-    }).as('bagQty');
+    }).as('bagUpdate');
 
     // Remove a line item.
     cy.intercept({ method: 'DELETE', url: '**/commerce/bag/**/product/**' }, (req) => {
